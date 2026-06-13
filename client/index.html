@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Guessing Game</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- ── LOBBY ─────────────────────────────────────────────────── -->
+  <div id="lobby">
+    <h1>🎮 Guessing Game</h1>
+
+    <input id="playerName" type="text" placeholder="Enter your name" maxlength="20" />
+
+    <button onclick="createSession()">Create Session</button>
+
+    <div class="divider">── or join an existing session ──</div>
+
+    <input id="sessionIdInput" type="text" placeholder="Paste Session ID here" />
+    <button onclick="joinSession()">Join Session</button>
+
+    <p id="lobby-error"></p>
+  </div>
+
+  <!-- ── GAME ──────────────────────────────────────────────────── -->
+  <div id="game" class="hidden">
+
+    <!-- Sidebar -->
+    <div id="sidebar">
+      <div>
+        <h3>Players</h3>
+        <ul id="player-list"></ul>
+      </div>
+
+      <div>
+        <h3>Scores</h3>
+        <ul id="score-list"></ul>
+      </div>
+
+      <p id="session-info"></p>
+    </div>
+
+    <!-- Chat area -->
+    <div id="chat-area">
+
+      <!-- Message feed -->
+      <div id="messages"></div>
+
+      <!-- Timer -->
+      <div id="timer-bar" class="hidden">
+        ⏱ Time left: <span id="timer-count">60</span>s
+      </div>
+
+      <!-- Controls -->
+      <div id="controls">
+
+        <!-- Game master: set question -->
+        <div id="master-set" class="control-row hidden">
+          <input id="questionInput" type="text" placeholder="Type your question..." />
+          <input id="answerInput" type="text" placeholder="Answer..." />
+          <button onclick="setQuestion()">Set</button>
+        </div>
+
+        <!-- Game master: start game -->
+        <div id="master-start" class="control-row hidden">
+          <button
+            id="startBtn"
+            onclick="startGame()"
+            disabled
+            style="width:100%"
+          >
+            Start Game (need 2+ players and a question)
+          </button>
+        </div>
+
+        <!-- Player: submit guess -->
+        <div id="guess-controls" class="control-row hidden">
+          <input id="guessInput" type="text" placeholder="Type your guess..." />
+          <button id="guessBtn" onclick="submitGuess()">Guess</button>
+          <span id="attempts-display" style="white-space:nowrap; line-height:2.2">3 left</span>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+
+    // ── State ──────────────────────────────────────────────────────
+    let currentSessionId = null;
+    let isGameMaster = false;
+    let timerInterval = null;
+    let playerCount = 0;
+    let questionSet = false;
+    let myName = '';
+
+    // ── Helpers ────────────────────────────────────────────────────
+    function addMessage(text, type = '') {
+      const div = document.createElement('div');
+      div.className = `message ${type}`;
+      div.textContent = text;
+      document.getElementById('messages').appendChild(div);
+      document.getElementById('messages').scrollTop =
+        document.getElementById('messages').scrollHeight;
+    }
+
+    function showLobbyError(msg) {
+      document.getElementById('lobby-error').textContent = msg;
+    }
+
+    function showGame() {
+      document.getElementById('lobby').classList.add('hidden');
+      document.getElementById('game').classList.remove('hidden');
+    }
+
+    function updatePlayerList(playerNames) {
+      document.getElementById('player-list').innerHTML = playerNames
+        .map(n => `<li>${n}${n === myName ? '<span class="tag">you</span>' : ''}</li>`)
+        .join('');
+    }
+
+    function updateScores(scores) {
+      document.getElementById('score-list').innerHTML = scores
+        .map(s => `<li>${s.name}: ${s.score} pts</li>`)
+        .join('');
+    }
+
+    function startTimer(duration) {
+      let remaining = duration;
+      document.getElementById('timer-bar').classList.remove('hidden');
+      document.getElementById('timer-count').textContent = remaining;
+
+      timerInterval = setInterval(() => {
+        remaining -= 1;
+        document.getElementById('timer-count').textContent = remaining;
+        if (remaining <= 0) clearInterval(timerInterval);
+      }, 1000);
+    }
+
+    function stopTimer() {
+      clearInterval(timerInterval);
+      document.getElementById('timer-bar').classList.add('hidden');
+    }
+
+    function lockGuessInput() {
+      document.getElementById('guessInput').disabled = true;
+      document.getElementById('guessBtn').disabled = true;
+    }
+
+    function checkStartButton() {
+      const btn = document.getElementById('startBtn');
+      if (playerCount >= 2 && questionSet) {
+        btn.disabled = false;
+        btn.textContent = 'Start Game';
+      } else {
+        btn.disabled = true;
+        btn.textContent = 'Start Game (need 2+ players and a question)';
+      }
+    }
+
+    function showMasterControls() {
+      document.getElementById('master-set').classList.remove('hidden');
+      document.getElementById('master-start').classList.remove('hidden');
+      document.getElementById('guess-controls').classList.add('hidden');
+    }
+
+    function showPlayerControls() {
+      document.getElementById('master-set').classList.add('hidden');
+      document.getElementById('master-start').classList.add('hidden');
+      document.getElementById('guess-controls').classList.remove('hidden');
+      document.getElementById('guessInput').disabled = false;
+      document.getElementById('guessBtn').disabled = false;
+      document.getElementById('attempts-display').textContent = '3 left';
+    }
+
+    function hideAllControls() {
+      document.getElementById('master-set').classList.add('hidden');
+      document.getElementById('master-start').classList.add('hidden');
+      document.getElementById('guess-controls').classList.add('hidden');
+    }
+
+    // ── Actions ────────────────────────────────────────────────────
+    function createSession() {
+      myName = document.getElementById('playerName').value.trim();
+      if (!myName) return showLobbyError('Enter your name first');
+      socket.emit('create_session', { playerName: myName });
+    }
+
+    function joinSession() {
+      myName = document.getElementById('playerName').value.trim();
+      const sessionId = document.getElementById('sessionIdInput').value.trim();
+      if (!myName) return showLobbyError('Enter your name first');
+      if (!sessionId) return showLobbyError('Enter a session ID');
+      socket.emit('join_session', { sessionId, playerName: myName });
+    }
+
+    function setQuestion() {
+      const question = document.getElementById('questionInput').value.trim();
+      const answer = document.getElementById('answerInput').value.trim();
+      if (!question) return addMessage('Question cannot be empty', 'error');
+      if (!answer) return addMessage('Answer cannot be empty', 'error');
+      socket.emit('set_question', { sessionId: currentSessionId, question, answer });
+    }
+
+    function startGame() {
+      socket.emit('start_game', { sessionId: currentSessionId });
+    }
+
+    function submitGuess() {
+      const guess = document.getElementById('guessInput').value.trim();
+      if (!guess) return;
+      socket.emit('submit_guess', { sessionId: currentSessionId, guess });
+      document.getElementById('guessInput').value = '';
+    }
+
+    // Submit guess on Enter key
+    document.getElementById('guessInput')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') submitGuess();
+    });
+
+    // ── Socket Events ──────────────────────────────────────────────
+    socket.on('session_created', ({ sessionId, playerCount: count, playerNames }) => {
+      currentSessionId = sessionId;
+      isGameMaster = true;
+      playerCount = count;
+      showGame();
+      updatePlayerList(playerNames);
+      document.getElementById('session-info').textContent = `Session ID: ${sessionId}`;
+      addMessage(`Session created! Share this ID with friends: ${sessionId}`, 'system');
+      addMessage(`You are the Game Master. Set a question to begin.`, 'system');
+      showMasterControls();
+      checkStartButton();
+    });
+
+    socket.on('session_joined', ({ sessionId, playerCount: count, playerNames }) => {
+      currentSessionId = sessionId;
+      playerCount = count;
+      showGame();
+      updatePlayerList(playerNames);
+      document.getElementById('session-info').textContent = `Session ID: ${sessionId}`;
+      addMessage(`You joined the session!`, 'system');
+      addMessage(`Waiting for the game master to start...`, 'system');
+    });
+
+    socket.on('player_joined', ({ name, playerCount: count, playerNames }) => {
+      playerCount = count;
+      updatePlayerList(playerNames);
+      addMessage(`${name} joined the session`, 'system');
+      if (isGameMaster) checkStartButton();
+    });
+
+    socket.on('player_left', ({ name, playerCount: count, playerNames }) => {
+      playerCount = count;
+      updatePlayerList(playerNames);
+      addMessage(`${name} left the session`, 'system');
+      if (isGameMaster) checkStartButton();
+    });
+
+    socket.on('question_set', ({ message }) => {
+      questionSet = true;
+      addMessage(message, 'system');
+      if (isGameMaster) checkStartButton();
+    });
+
+    socket.on('question_confirmed', ({ question, answer }) => {
+      addMessage(`Your question: "${question}"`, 'system');
+      addMessage(`Answer saved: "${answer}"`, 'system');
+    });
+
+    socket.on('game_started', ({ question }) => {
+      addMessage(`🎮 Game has started!`, 'system');
+      addMessage(`❓ ${question}`);
+
+      if (isGameMaster) {
+        hideAllControls();
+        addMessage(`You set this question. Watch the players guess!`, 'system');
+      } else {
+        showPlayerControls();
+      }
+    });
+
+    socket.on('timer_started', ({ duration }) => {
+      startTimer(duration);
+    });
+
+    socket.on('wrong_guess', ({ attemptsLeft, message }) => {
+      addMessage(`❌ ${message}`, 'error');
+      document.getElementById('attempts-display').textContent = `${attemptsLeft} left`;
+      if (attemptsLeft <= 0) lockGuessInput();
+    });
+
+    socket.on('player_guessed', ({ playerName, correct, outOfAttempts }) => {
+      if (correct) {
+        addMessage(`✅ ${playerName} got it right!`, 'system');
+        lockGuessInput();
+      } else if (outOfAttempts) {
+        addMessage(`💀 ${playerName} has run out of attempts`, 'system');
+      }
+    });
+
+    socket.on('game_over', ({ reason, winner, answer, scores }) => {
+      stopTimer();
+      hideAllControls();
+
+      if (reason === 'winner') {
+        const winMsg = winner === myName ? `🏆 You won!` : `🏆 ${winner} won the round!`;
+        addMessage(winMsg, 'winner');
+      } else {
+        addMessage(`⏰ Time is up! Nobody got it.`, 'system');
+      }
+
+      addMessage(`The answer was: "${answer}"`, 'system');
+      updateScores(scores);
+    });
+
+    socket.on('new_round', ({ newGameMaster, scores }) => {
+      questionSet = false;
+      updateScores(scores);
+      addMessage(`────── New Round ──────`, 'system');
+      addMessage(`${newGameMaster} is now the Game Master`, 'system');
+
+      isGameMaster = (myName === newGameMaster);
+
+      if (isGameMaster) {
+        showMasterControls();
+        checkStartButton();
+        addMessage(`You are the Game Master! Set a question to begin.`, 'system');
+        document.getElementById('questionInput').value = '';
+        document.getElementById('answerInput').value = '';
+      } else {
+        hideAllControls();
+        addMessage(`Waiting for the game master to set a question...`, 'system');
+      }
+    });
+
+    socket.on('new_game_master', ({ name }) => {
+      addMessage(`⚠️ Game master left. ${name} is the new Game Master`, 'system');
+      isGameMaster = (myName === name);
+
+      if (isGameMaster) {
+        questionSet = false;
+        showMasterControls();
+        checkStartButton();
+        addMessage(`You are now the Game Master! Set a question to begin.`, 'system');
+      }
+    });
+
+    socket.on('error', (message) => {
+      addMessage(`⚠️ ${message}`, 'error');
+    });
+  </script>
+</body>
+</html>
